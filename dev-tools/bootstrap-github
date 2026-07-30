@@ -1,0 +1,152 @@
+#!/usr/bin/env bash
+#
+# bootstrap-github — create the branches, Environments, and protection rules
+# this pipeline expects.
+#
+#   ./dev-tools/bootstrap-github --owner your-org --repo your-repo
+#   ./dev-tools/bootstrap-github --owner your-org --repo your-repo --dry-run
+#
+# Idempotent: safe to re-run. Every gh command is printed before it executes,
+# so you can also read this script as an executable version of
+# docs/09-github-repository-bootstrap.md and click through the UI instead.
+#
+# It deliberately does NOT set secrets. Auth URLs are live credentials and
+# should be pasted by a human who can see which org they came from — see
+# dev-tools/print-auth-url and docs/10.
+#
+set -euo pipefail
+
+source "$(dirname "$0")/lib/shared-functions.sh"
+
+OWNER=""
+REPO=""
+DRY_RUN=0
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --owner)   OWNER="${2:-}"; shift 2 ;;
+    --repo)    REPO="${2:-}"; shift 2 ;;
+    --dry-run) DRY_RUN=1; shift ;;
+    -h|--help)
+      sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'
+      exit 0 ;;
+    *) die "Unknown argument '$1'" ;;
+  esac
+done
+
+[ -n "${OWNER}" ] && [ -n "${REPO}" ] || die "Both --owner and --repo are required."
+requireCommands gh git || exit 1
+
+SLUG="${OWNER}/${REPO}"
+
+BRANCHES=(
+  development
+  qa-product-a qa-product-b
+  uat-product-a uat-product-b
+  prod-product-a prod-product-b
+  qa-apps uat-apps prod-apps
+)
+
+# GitHub Environments. Approval gates attach to these, not to workflow YAML.
+ENVIRONMENTS=(
+  qa-product-a qa-product-b
+  uat-product-a uat-product-b
+  prod-product-a prod-product-b
+  qa-app-one uat-app-one prod-app-one
+  qa-app-two uat-app-two prod-app-two
+)
+
+PROTECTED=(development prod-product-a prod-product-b)
+
+run() {
+  logCommand "$@"
+  [ "${DRY_RUN}" -eq 1 ] && return 0
+  "$@"
+}
+
+setStepCount 5
+
+# ---------------------------------------------------------------------------
+logStep "Verifying access to ${SLUG}"
+# ---------------------------------------------------------------------------
+gh auth status >/dev/null 2>&1 || die "Not signed in. Run: gh auth login"
+gh repo view "${SLUG}" >/dev/null 2>&1 || die "Cannot see ${SLUG}. Check the name and your permissions."
+logSuccess "Authenticated, ${SLUG} is reachable."
+
+# ---------------------------------------------------------------------------
+logStep "Creating branches"
+# ---------------------------------------------------------------------------
+DEFAULT_SHA="$(gh api "repos/${SLUG}/git/refs/heads/$(gh repo view "${SLUG}" --json defaultBranchRef -q .defaultBranchRef.name)" -q .object.sha)"
+
+for branch in "${BRANCHES[@]}"; do
+  if gh api "repos/${SLUG}/git/refs/heads/${branch}" >/dev/null 2>&1; then
+    logInfo "Branch '${branch}' already exists."
+  else
+    run gh api --method POST "repos/${SLUG}/git/refs" \
+      -f "ref=refs/heads/${branch}" -f "sha=${DEFAULT_SHA}"
+    logSuccess "Created branch '${branch}'."
+  fi
+done
+
+run gh repo edit "${SLUG}" --default-branch development
+
+# ---------------------------------------------------------------------------
+logStep "Creating environments"
+# ---------------------------------------------------------------------------
+# An Environment with no protection rule is still worth creating: it scopes the
+# variables each deploy reads. Reviewers are added in the next step.
+for env in "${ENVIRONMENTS[@]}"; do
+  run gh api --method PUT "repos/${SLUG}/environments/${env}" --silent
+  logSuccess "Environment '${env}' ready."
+done
+
+# ---------------------------------------------------------------------------
+logStep "Adding production approval gates"
+# ---------------------------------------------------------------------------
+logWarning "Required reviewers must be added by hand — the API needs numeric user or team ids."
+logInfo "For each of prod-product-a, prod-product-b, prod-app-one, prod-app-two:"
+logInfo "  https://github.com/${SLUG}/settings/environments"
+logInfo "  -> Required reviewers -> add the people allowed to release"
+logInfo ""
+logInfo "This is the only thing standing between a merge and production. Do it now, not later."
+
+# ---------------------------------------------------------------------------
+logStep "Applying branch protection"
+# ---------------------------------------------------------------------------
+for branch in "${PROTECTED[@]}"; do
+  case "${branch}" in
+    development) CHECKS='["ephemeral-org"]' ;;
+    prod-*)      CHECKS='["diff-against-target-org","validate-against-production"]' ;;
+    *)           CHECKS='[]' ;;
+  esac
+
+  PAYLOAD="$(jq -nc --argjson checks "${CHECKS}" '{
+    required_status_checks: { strict: true, contexts: $checks },
+    enforce_admins: false,
+    required_pull_request_reviews: {
+      required_approving_review_count: 1,
+      dismiss_stale_reviews: true
+    },
+    restrictions: null,
+    allow_force_pushes: false,
+    allow_deletions: false
+  }')"
+
+  logCommand gh api --method PUT "repos/${SLUG}/branches/${branch}/protection" --input -
+  if [ "${DRY_RUN}" -eq 0 ]; then
+    echo "${PAYLOAD}" | gh api --method PUT "repos/${SLUG}/branches/${branch}/protection" \
+      --input - --silent \
+      && logSuccess "Protected '${branch}'." \
+      || logWarning "Could not protect '${branch}'. Branch protection needs admin rights (and, on private repos, a paid plan)."
+  fi
+done
+
+echo ""
+logSuccess "Bootstrap complete."
+echo ""
+logInfo "Remaining manual steps — see docs/09-github-repository-bootstrap.md:"
+logInfo "  1. Add required reviewers to the prod-* environments"
+logInfo "  2. Add the SF_AUTH_URL_* secrets   (./dev-tools/print-auth-url <alias>)"
+logInfo "  3. Add the app pipeline variables to each app environment"
+logInfo "  4. Open a trivial PR into development and confirm the gate runs"
+exit 0

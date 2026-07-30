@@ -1,0 +1,140 @@
+# Reusable front-end app deployment.
+#
+# Note the shape of the config problem here, and how differently it is solved
+# from the Salesforce side:
+#
+#   Salesforce  -> environment config is a DIRECTORY OVERLAY committed per env
+#   Front-end   -> environment config is INJECTED AT BUILD TIME by rewriting
+#                  committed JSON with jq from GitHub Environment variables
+#
+# Same problem, two answers, in one repo. docs/06 compares them honestly.
+#
+# The build-time-injection approach means the committed manifest.json contains
+# only placeholders, so there is exactly one source of truth per environment
+# (the GitHub Environment) and nothing to keep in sync across files. The cost is
+# that you cannot reproduce a production build locally without the variables.
+name: App deploy
+
+on:
+  workflow_call:
+    inputs:
+      app-folder:
+        description: Path to the app, e.g. apps/app-one
+        required: true
+        type: string
+      gh-environment:
+        description: GitHub Environment holding this tier's variables and gates
+        required: true
+        type: string
+      rum-env:
+        description: Environment tag reported to the RUM provider (qa | uat | prod)
+        required: true
+        type: string
+    secrets:
+      HOST_API_TOKEN:
+        required: true
+      RUM_CLIENT_TOKEN:
+        required: false
+      RUM_API_KEY:
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    name: deploy-${{ inputs.gh-environment }}
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.gh-environment }}
+    timeout-minutes: 30
+
+    # Mapped at job level so the optional-step condition below can test it.
+    # The `secrets` context is not available inside a step `if:`.
+    env:
+      RUM_API_KEY: ${{ secrets.RUM_API_KEY }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: ${{ inputs.app-folder }}/.nvmrc
+          cache: npm
+          cache-dependency-path: ${{ inputs.app-folder }}/package-lock.json
+
+      - name: Install publishing toolchain
+        run: npm install --global analytics-host-cli rum-ci
+
+      - name: Authenticate to analytics host
+        env:
+          HOST: ${{ vars.HOST_URL }}
+          TOKEN: ${{ secrets.HOST_API_TOKEN }}
+        run: analytics-host-cli login --instance "$HOST" --token "$TOKEN"
+
+      # The committed manifest holds placeholders. Real ids come from the
+      # GitHub Environment, so promoting a build between tiers is a variable
+      # change, not a code change.
+      - name: Inject host configuration
+        working-directory: ${{ inputs.app-folder }}
+        env:
+          APP_ID: ${{ vars.HOST_APP_ID }}
+          PROXY_ID: ${{ vars.HOST_PROXY_ID }}
+          DATASET_ID: ${{ vars.HOST_DATASET_ID }}
+        run: |
+          set -euo pipefail
+          jq --arg appId "$APP_ID" \
+             --arg proxyId "$PROXY_ID" \
+             --arg datasetId "$DATASET_ID" \
+             '.id = $appId
+              | .proxyId = $proxyId
+              | .datasetsMapping[0].dataSetId = $datasetId' \
+             public/manifest.json > public/manifest.tmp.json
+          mv public/manifest.tmp.json public/manifest.json
+          echo "Injected host configuration for ${{ inputs.gh-environment }}."
+
+      - name: Inject observability configuration
+        working-directory: ${{ inputs.app-folder }}
+        env:
+          RUM_APP_ID: ${{ vars.RUM_APP_ID }}
+          RUM_CLIENT_TOKEN: ${{ secrets.RUM_CLIENT_TOKEN }}
+          RUM_ENV: ${{ inputs.rum-env }}
+        run: |
+          set -euo pipefail
+          jq --arg appId "$RUM_APP_ID" \
+             --arg token "$RUM_CLIENT_TOKEN" \
+             --arg env "$RUM_ENV" \
+             '.applicationId = $appId | .clientToken = $token | .env = $env' \
+             rum.config.json > rum.config.tmp.json
+          mv rum.config.tmp.json rum.config.json
+
+      - name: Generate build-time environment
+        working-directory: ${{ inputs.app-folder }}
+        run: |
+          set -euo pipefail
+          umask 077
+          cat > .env <<EOF
+          VITE_APP_ID=${{ vars.HOST_APP_ID }}
+          VITE_FEATURE_FLAG_KEY=${{ vars.FEATURE_FLAG_CLIENT_KEY }}
+          VITE_FEATURE_FLAG_API=${{ vars.FEATURE_FLAG_API_URL }}
+          EOF
+
+      - name: Install dependencies
+        working-directory: ${{ inputs.app-folder }}
+        run: npm ci
+
+      - name: Build and publish
+        working-directory: ${{ inputs.app-folder }}
+        run: npm run publish
+
+      # Minified stack traces from a RUM provider are worthless without these.
+      - name: Upload sourcemaps
+        if: env.RUM_API_KEY != ''
+        working-directory: ${{ inputs.app-folder }}
+        run: |
+          set -euo pipefail
+          APP_NAME=$(basename "${{ inputs.app-folder }}")
+          VERSION=$(jq -r '.version' package.json)
+          rum-ci sourcemaps upload ./build/assets \
+            --service "$APP_NAME" \
+            --release-version "$VERSION" \
+            --minified-path-prefix "https://${{ vars.HOST_PROXY_ID }}.${{ vars.HOST_ASSET_DOMAIN }}/assets"

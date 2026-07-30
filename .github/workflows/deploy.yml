@@ -1,0 +1,92 @@
+# The single deployment workflow. Every environment and every product goes
+# through this one file.
+#
+# The production system this was distilled from had one workflow per
+# (environment x product) — eight near-identical files that drifted from each
+# other. Consolidating them into a reusable workflow plus thin callers is the
+# first refactor worth doing. See docs/15-lessons-learned.md
+#
+# Everything environment-specific lives in dev-tools/environments/<env>.env,
+# not here.
+name: Deploy
+
+on:
+  workflow_call:
+    inputs:
+      environment:
+        description: Deployment tier — must match a file in dev-tools/environments/
+        required: true
+        type: string
+      product:
+        description: product-a | product-b
+        required: true
+        type: string
+      gh-environment:
+        description: >
+          GitHub Environment name (e.g. prod-product-a). This is where approval
+          gates and reviewers are attached — there is no approval step in this
+          YAML by design.
+        required: true
+        type: string
+      timeout-minutes:
+        required: false
+        type: number
+        default: 180
+    secrets:
+      SF_AUTH_URL:
+        required: true
+      NOTIFY_WEBHOOK_URL:
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    name: deploy-${{ inputs.environment }}-${{ inputs.product }}
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.gh-environment }}
+    timeout-minutes: ${{ inputs.timeout-minutes }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Authenticate target org
+        uses: ./.github/actions/setup-sf
+        with:
+          auth-url: ${{ secrets.SF_AUTH_URL }}
+          org-alias: ${{ inputs.environment }}
+
+      - name: Deploy
+        env:
+          NOTIFY_WEBHOOK_URL: ${{ secrets.NOTIFY_WEBHOOK_URL }}
+          CI_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: ./dev-tools/deploy ${{ inputs.environment }} ${{ inputs.product }}
+
+      - name: Summarize
+        if: always()
+        run: |
+          {
+            echo "### Deploy \`${{ inputs.product }}\` → \`${{ inputs.environment }}\`"
+            echo
+            echo "| | |"
+            echo "|---|---|"
+            echo "| Status | ${{ job.status }} |"
+            echo "| Commit | \`${{ github.sha }}\` |"
+            echo "| Branch | \`${{ github.ref_name }}\` |"
+            echo
+            if [ "${{ inputs.environment }}" = "prod" ] && [ "${{ job.status }}" = "success" ]; then
+              echo "> :rotating_light: **Flows deploy inactive.** Any new Flow in this release must be"
+              echo "> activated manually in production. See docs/14-operational-runbook.md"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"

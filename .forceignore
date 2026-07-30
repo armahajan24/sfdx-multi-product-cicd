@@ -1,0 +1,22 @@
+# Things that must never round-trip to an org.
+# See docs/02-repository-layout.md for the reasoning behind each entry.
+
+# Deploy is directory-based, not manifest-based
+package.xml
+
+# Developer tooling that lives beside metadata but is not metadata
+**/jsconfig.json
+**/tsconfig.json
+**/.eslintrc.json
+**/*.ts
+**/__tests__/**
+
+# Scratch space
+temp/
+dev-tools/temp/
+
+# Org-managed and cross-org-conflicting metadata.
+# The Admin profile and the app menu differ in every org and will
+# fight you forever if you let them into source control.
+**/profiles/Admin.profile-meta.xml
+**/appMenus/AppSwitcher.appMenu-meta.xml

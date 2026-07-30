@@ -1,0 +1,82 @@
+#!/usr/bin/env bash
+#
+# validate — check-only deployment. Runs the real thing, then rolls it back.
+#
+#   ./dev-tools/validate <environment> <product>
+#   ./dev-tools/validate prod product-a
+#
+# `sf project deploy validate` performs an actual deployment against the actual
+# org and runs the actual tests, then discards the result. If it passes, the
+# merge will deploy.
+#
+# It deliberately shares buildDeployTargets() with `deploy`, so what is
+# validated is exactly what would ship. A validate that resolves a different set
+# of directories than the deploy is worse than no validate at all: it produces
+# confidence without evidence.
+#
+set -euo pipefail
+
+source "$(dirname "$0")/lib/shared-functions.sh"
+
+ENVIRONMENT="${1:-}"
+PRODUCT="${2:-}"
+
+if [ -z "${ENVIRONMENT}" ] || [ -z "${PRODUCT}" ]; then
+  echo "Usage: ./dev-tools/validate <environment> <product>"
+  exit 1
+fi
+
+requireCommands sf jq || exit 1
+loadLocalConfig || exit 1
+loadEnvironment "${ENVIRONMENT}" || exit 1
+
+setStepCount 2
+
+logStep "Resolving deployment targets"
+buildDeployTargets "${PRODUCT}" || exit 1
+printf '      %s\n' "${DEPLOY_TARGETS[@]}" | sed 's/--source-dir //'
+
+logStep "Validating against ${ORG_ALIAS}"
+
+# A validation must run tests, or it proves nothing. If the environment is
+# configured for NoTestRun, escalate — this is the one place the environment
+# file does not get the last word.
+VALIDATION_TEST_LEVEL="${TEST_LEVEL}"
+if [ "${VALIDATION_TEST_LEVEL}" = "NoTestRun" ]; then
+  logWarning "${ENVIRONMENT} is configured for NoTestRun; escalating to RunSpecifiedTests for validation."
+  VALIDATION_TEST_LEVEL="RunSpecifiedTests"
+fi
+
+VALIDATE_CMD=(sf project deploy validate
+  --target-org "${ORG_ALIAS}"
+  "${DEPLOY_TARGETS[@]}"
+  --test-level "${VALIDATION_TEST_LEVEL}"
+  --wait "${DEPLOY_WAIT_MINUTES:-180}"
+  --ignore-warnings)
+
+if [ "${VALIDATION_TEST_LEVEL}" = "RunSpecifiedTests" ]; then
+  discoverTestClasses || exit 1
+  VALIDATE_CMD+=("${TEST_CLASS_FLAGS[@]}")
+fi
+
+logCommand sf project deploy validate --target-org "${ORG_ALIAS}" "[${#DEPLOY_TARGETS[@]} targets]"
+
+if ! (cd "${PROJECT_ROOT}" && "${VALIDATE_CMD[@]}"); then
+  notify failure "Validation of *${PRODUCT}* against *${ENVIRONMENT}* FAILED. Do not merge."
+  die "Validation failed. The same failure will occur on deploy."
+fi
+
+notify success "Validation of *${PRODUCT}* against *${ENVIRONMENT}* passed."
+
+# A note on what this does NOT do:
+#
+# Salesforce lets you promote a successful validation to a "quick deploy" using
+# its deployment id, which skips re-running the tests on merge. This pipeline
+# does not, because the validation runs on the PR head and the merge runs on the
+# merge commit — they are different trees, and quick-deploying one as the other
+# is a correctness bug waiting to happen.
+#
+# The cost is that production tests run twice. See docs/05.
+logInfo "Validation id is not reused as a quick deploy — see the note in this script and docs/05."
+logInfo "Elapsed: ${SECONDS}s"
+exit 0

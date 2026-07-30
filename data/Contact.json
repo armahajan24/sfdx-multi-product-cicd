@@ -1,0 +1,40 @@
+{
+  "records": [
+    {
+      "attributes": {
+        "type": "Contact",
+        "referenceId": "Contact_Primary_Northwind"
+      },
+      "FirstName": "Avery",
+      "LastName": "Sample",
+      "Email": "avery.sample@example.com",
+      "Phone": "555-0100",
+      "Title": "Operations Lead",
+      "AccountId": "@Account_Northwind"
+    },
+    {
+      "attributes": {
+        "type": "Contact",
+        "referenceId": "Contact_Primary_Contoso"
+      },
+      "FirstName": "Jordan",
+      "LastName": "Placeholder",
+      "Email": "jordan.placeholder@example.com",
+      "Phone": "555-0101",
+      "Title": "Benefits Administrator",
+      "AccountId": "@Account_Contoso"
+    },
+    {
+      "attributes": {
+        "type": "Contact",
+        "referenceId": "Contact_Primary_Globex"
+      },
+      "FirstName": "Riley",
+      "LastName": "Example",
+      "Email": "riley.example@example.com",
+      "Phone": "555-0102",
+      "Title": "Finance Manager",
+      "AccountId": "@Account_Globex"
+    }
+  ]
+}

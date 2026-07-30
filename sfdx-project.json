@@ -1,0 +1,27 @@
+{
+  "packageDirectories": [
+    {
+      "path": "core",
+      "default": true
+    },
+    {
+      "path": "product-a"
+    },
+    {
+      "path": "product-b"
+    },
+    {
+      "path": "org-baseline"
+    },
+    {
+      "path": "coverage-support"
+    },
+    {
+      "path": "dev-tools/metadata"
+    }
+  ],
+  "name": "sfdx-multi-product-cicd",
+  "namespace": "",
+  "sfdcLoginUrl": "https://login.salesforce.com",
+  "sourceApiVersion": "61.0"
+}

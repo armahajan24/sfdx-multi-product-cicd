@@ -1,0 +1,80 @@
+# The PR gate.
+#
+# Builds a complete, disposable, production-shaped Salesforce org for every
+# pull request, deploys every package directory into it, seeds it, and runs the
+# full local test suite. The org is destroyed on success and deliberately kept
+# alive on failure so the broken state can be inspected.
+#
+# This is the only gate that tests both products together. A product-scoped gate
+# would let a change to `core` pass while breaking the other product silently.
+#
+# See docs/04-pr-validation-ephemeral-orgs.md
+name: PR gate
+
+on:
+  pull_request:
+    branches:
+      - development
+    paths:
+      - "core/**"
+      - "product-a/**"
+      - "product-b/**"
+      - "org-baseline/**"
+      - "coverage-support/**"
+      - "config/**"
+      - "data/**"
+      - "dev-tools/**"
+      - ".github/workflows/pr-validate-ephemeral-org.yml"
+
+# One run per PR. A new push cancels the old org build rather than racing it.
+concurrency:
+  group: pr-gate-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  ephemeral-org:
+    name: ephemeral-org
+    runs-on: ubuntu-latest
+    # Org creation + managed packages + deploy + full test run. Tune to your org;
+    # if you are regularly near this, see docs/05 on splitting the test run.
+    timeout-minutes: 90
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Authenticate Dev Hub
+        uses: ./.github/actions/setup-sf
+        with:
+          auth-url: ${{ secrets.SF_AUTH_URL_DEVHUB }}
+          org-alias: devhub
+          set-default-dev-hub: "true"
+
+      - name: Build ephemeral org and run tests
+        env:
+          NOTIFY_WEBHOOK_URL: ${{ secrets.NOTIFY_WEBHOOK_URL }}
+          CI_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: ./dev-tools/ephemeral-org-test
+
+      # Test results survive the org. Uploaded even on failure — that is the run
+      # where you actually want them.
+      - name: Upload test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: apex-test-results-${{ github.sha }}
+          path: temp/apex-test-results/
+          if-no-files-found: ignore
+          retention-days: 14

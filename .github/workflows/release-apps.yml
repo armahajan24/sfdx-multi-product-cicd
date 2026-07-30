@@ -1,0 +1,67 @@
+# Front-end app releases. One workflow, one job per (app x tier), each a thin
+# call into the reusable app-deploy workflow.
+#
+# The branch naming mirrors the Salesforce side — qa-* / uat-* / prod-* — so the
+# promotion model is the same thing in both halves of the repo, and nobody has
+# to remember two mental models.
+name: Release · Apps
+
+on:
+  push:
+    branches:
+      - qa-apps
+      - uat-apps
+      - prod-apps
+    paths:
+      - "apps/**"
+      - ".github/workflows/app-deploy.yml"
+      - ".github/workflows/release-apps.yml"
+
+concurrency:
+  group: release-apps-${{ github.ref_name }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  resolve:
+    name: resolve-tier
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      tier: ${{ steps.tier.outputs.name }}
+    steps:
+      - id: tier
+        run: |
+          set -euo pipefail
+          case "${{ github.ref_name }}" in
+            qa-apps)   echo "name=qa"   >> "$GITHUB_OUTPUT" ;;
+            uat-apps)  echo "name=uat"  >> "$GITHUB_OUTPUT" ;;
+            prod-apps) echo "name=prod" >> "$GITHUB_OUTPUT" ;;
+            *) echo "::error::Unsupported branch '${{ github.ref_name }}'"; exit 1 ;;
+          esac
+
+  app-one:
+    needs: resolve
+    uses: ./.github/workflows/app-deploy.yml
+    with:
+      app-folder: apps/app-one
+      gh-environment: ${{ needs.resolve.outputs.tier }}-app-one
+      rum-env: ${{ needs.resolve.outputs.tier }}
+    secrets:
+      HOST_API_TOKEN: ${{ secrets.HOST_API_TOKEN }}
+      RUM_CLIENT_TOKEN: ${{ secrets.RUM_CLIENT_TOKEN }}
+      RUM_API_KEY: ${{ secrets.RUM_API_KEY }}
+
+  app-two:
+    needs: resolve
+    uses: ./.github/workflows/app-deploy.yml
+    with:
+      app-folder: apps/app-two
+      gh-environment: ${{ needs.resolve.outputs.tier }}-app-two
+      rum-env: ${{ needs.resolve.outputs.tier }}
+    secrets:
+      HOST_API_TOKEN: ${{ secrets.HOST_API_TOKEN }}
+      RUM_CLIENT_TOKEN: ${{ secrets.RUM_CLIENT_TOKEN }}
+      RUM_API_KEY: ${{ secrets.RUM_API_KEY }}

@@ -1,0 +1,35 @@
+{
+  "orgName": "Multi-Product CI Scratch Org",
+  "edition": "Enterprise",
+  "hasSampleData": false,
+  "features": [
+    "Communities",
+    "CustomerCommunityPlus",
+    "CustomerCommunityPlusLogin",
+    "Knowledge",
+    "PersonAccounts",
+    "ContactsToMultipleAccounts",
+    "StateAndCountryPicklist",
+    "EnableSetPasswordInApi"
+  ],
+  "settings": {
+    "lightningExperienceSettings": {
+      "enableS1DesktopEnabled": true
+    },
+    "communitiesSettings": {
+      "enableNetworksEnabled": true
+    },
+    "experienceBundleSettings": {
+      "enableExperienceBundleMetadata": true
+    },
+    "knowledgeSettings": {
+      "enableLightningKnowledge": true
+    },
+    "languageSettings": {
+      "enableTranslationWorkbench": true
+    },
+    "accountSettings": {
+      "enableAccountTeams": true
+    }
+  }
+}

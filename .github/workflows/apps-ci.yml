@@ -1,0 +1,90 @@
+# Front-end monorepo CI with selective fan-out.
+#
+# A paths filter decides which apps actually changed, then one job runs per
+# changed app. Touch one app, pay for one app.
+#
+# The alternative — a matrix over every app — is simpler to write and wastes
+# most of its runtime. The alternative to *that* — one workflow per app — is
+# what this replaced, and it drifted immediately.
+#
+# See docs/08-frontend-app-pipeline.md
+name: Apps CI
+
+on:
+  pull_request:
+    branches:
+      - development
+    paths:
+      - "apps/**"
+
+concurrency:
+  group: apps-ci-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  detect-changes:
+    name: detect-changes
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      apps: ${{ steps.filter.outputs.changes }}
+    steps:
+      - uses: actions/checkout@v4
+
+      # Emits a JSON array of the filter keys that matched, which feeds the
+      # matrix below. Add a new app by adding one line here.
+      - uses: dorny/paths-filter@v3
+        id: filter
+        with:
+          filters: |
+            app-one:
+              - 'apps/app-one/**'
+            app-two:
+              - 'apps/app-two/**'
+
+  check:
+    name: check (${{ matrix.app }})
+    needs: detect-changes
+    if: needs.detect-changes.outputs.apps != '[]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        app: ${{ fromJSON(needs.detect-changes.outputs.apps) }}
+
+    defaults:
+      run:
+        working-directory: apps/${{ matrix.app }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          # Read from the app's own .nvmrc so CI can never drift from local.
+          node-version-file: apps/${{ matrix.app }}/.nvmrc
+          cache: npm
+          cache-dependency-path: apps/${{ matrix.app }}/package-lock.json
+
+      - run: npm ci
+
+      - name: Lint
+        run: npm run lint
+
+      # `success() || failure()` so a lint failure still reports type errors.
+      # Otherwise you fix lint, push, and discover the type errors on the next run.
+      - name: Type check
+        if: success() || failure()
+        run: npm run check-types
+
+      - name: Test
+        if: success() || failure()
+        run: npm run test -- --run
+
+      - name: Build
+        if: success() || failure()
+        run: npm run build

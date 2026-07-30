@@ -1,0 +1,14 @@
+%% Building the "plan" step Salesforce does not provide.
+%% The trick is step 3: retrieving live org metadata directly over the working
+%% tree, so git's own diff machinery does the work -- then inverting the sign.
+flowchart TD
+    A["Checkout the PR branch"] --> B["Authenticate to the live target org"]
+    B --> C["sf project retrieve start<br/><b>directly over the working tree</b>"]
+    C --> D["Working tree now holds ORG state<br/>Git index still holds BRANCH state"]
+    D --> E["Restore .diff-ignore paths<br/>(permanent, expected noise)"]
+    E --> F["git diff<br/>reads: org → branch (backwards)"]
+    F --> G["awk -f invert_diff.awk<br/>swap +/- prefixes"]
+    G --> H["diff-full.txt<br/>reads: branch → org<br/><b>'what this deploy will change'</b>"]
+    H --> I["Upload as PR artifact<br/>+ summary on the job page"]
+
+    style H fill:#1e3a8a,stroke:#3b82f6,color:#fff

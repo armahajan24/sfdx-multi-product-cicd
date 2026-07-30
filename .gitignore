@@ -1,0 +1,41 @@
+# Salesforce CLI state
+.sf/
+.sfdx/
+.localdevserver/
+deploy-options.json
+
+# Developer-local pipeline config — never shared, never committed
+dev-tools/lib/local-config.sh
+dev-tools/lib/scratch-alias.sh
+dev-tools/temp/
+temp/
+temp-for-deploy/
+
+# Retrieved org metadata staging (preflight diff writes here)
+diff-summary.txt
+diff-full.txt
+diff-full-inverted.txt
+
+# Node
+node_modules/
+coverage/
+.eslintcache
+
+# Build output
+build/
+dist/
+
+# Secrets and local environment
+.env
+.env.*
+!.env.example
+
+# Editors / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# Metadata that causes cross-org conflicts — see docs/02
+**/profiles/Admin.profile-meta.xml
+manifest/

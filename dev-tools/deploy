@@ -1,0 +1,111 @@
+#!/usr/bin/env bash
+#
+# deploy — deploy one product to one environment.
+#
+#   ./dev-tools/deploy <environment> <product>
+#   ./dev-tools/deploy prod product-a
+#
+# There is exactly one deploy script. Everything that varies between
+# environments lives in dev-tools/environments/<environment>.env, and everything
+# that varies between products is a variable inside those files.
+#
+# The system this was distilled from had eight of these — one per
+# (environment x product) — and they drifted from each other within months. One
+# had a missing flag that silently skipped a metadata folder in production for
+# an unknown length of time. Consolidating them is the highest-value change in
+# this repo. See docs/15-lessons-learned.md
+#
+set -euo pipefail
+
+source "$(dirname "$0")/lib/shared-functions.sh"
+
+ENVIRONMENT="${1:-}"
+PRODUCT="${2:-}"
+
+if [ -z "${ENVIRONMENT}" ] || [ -z "${PRODUCT}" ]; then
+  echo "Usage: ./dev-tools/deploy <environment> <product>"
+  echo "  environment: scratch | qa | uat | prod  (see dev-tools/environments/)"
+  echo "  product:     product-a | product-b"
+  exit 1
+fi
+
+requireCommands sf jq || exit 1
+loadLocalConfig || exit 1
+loadEnvironment "${ENVIRONMENT}" || exit 1
+
+setStepCount 4
+
+# ---------------------------------------------------------------------------
+logStep "Resolving deployment targets"
+# ---------------------------------------------------------------------------
+
+buildDeployTargets "${PRODUCT}" || exit 1
+
+logInfo "Deploying ${PRODUCT} to ${ENVIRONMENT} (org alias '${ORG_ALIAS}'):"
+printf '      %s\n' "${DEPLOY_TARGETS[@]}" | sed 's/--source-dir //'
+
+# ---------------------------------------------------------------------------
+logStep "Building deploy command"
+# ---------------------------------------------------------------------------
+
+DEPLOY_CMD=(sf project deploy start
+  --target-org "${ORG_ALIAS}"
+  "${DEPLOY_TARGETS[@]}"
+  --test-level "${TEST_LEVEL}"
+  --wait "${DEPLOY_WAIT_MINUTES:-180}")
+
+# --ignore-conflicts: the target org is the source of truth for nothing. If
+#   someone changed metadata directly in the org, this deploy is meant to
+#   overwrite it — and the preflight diff already showed the reviewer exactly
+#   what would be overwritten. Without the preflight diff, do NOT use this flag.
+DEPLOY_CMD+=(--ignore-conflicts)
+
+# --ignore-warnings: Salesforce emits warnings for benign conditions
+#   (e.g. a component with no changes). Suppressed so real failures stand out.
+DEPLOY_CMD+=(--ignore-warnings)
+
+if [ "${TEST_LEVEL}" = "RunSpecifiedTests" ]; then
+  discoverTestClasses || exit 1
+  DEPLOY_CMD+=("${TEST_CLASS_FLAGS[@]}")
+fi
+
+# ---------------------------------------------------------------------------
+logStep "Deploying"
+# ---------------------------------------------------------------------------
+
+logCommand sf project deploy start --target-org "${ORG_ALIAS}" "[${#DEPLOY_TARGETS[@]} targets]" --test-level "${TEST_LEVEL}"
+
+if ! (cd "${PROJECT_ROOT}" && "${DEPLOY_CMD[@]}"); then
+  notify failure "Deployment of *${PRODUCT}* to *${ENVIRONMENT}* FAILED."
+  die "Deployment failed. Nothing was committed to the org — Salesforce deployments are atomic."
+fi
+
+logSuccess "Deployment succeeded."
+
+# ---------------------------------------------------------------------------
+logStep "Post-deployment"
+# ---------------------------------------------------------------------------
+
+SITE_NAME="$(resolveSiteName "${PRODUCT}")"
+
+if [ "${PUBLISH_SITE_AFTER_DEPLOY:-false}" = "true" ] && [ -n "${SITE_NAME}" ]; then
+  # A site that is not republished keeps serving the previous build, so the
+  # deploy looks successful and users see no change. This is not optional.
+  if publishSite "${ORG_ALIAS}" "${SITE_NAME}"; then
+    logSuccess "Published site '${SITE_NAME}'."
+  else
+    notify failure "Deployed *${PRODUCT}* to *${ENVIRONMENT}*, but publishing site '${SITE_NAME}' FAILED. Users may still see the previous build."
+    die "Site publish failed after a successful deploy."
+  fi
+else
+  logInfo "Site publishing skipped for this environment."
+fi
+
+MESSAGE="Deployed *${PRODUCT}* to *${ENVIRONMENT}* successfully."
+if [ -n "${POST_DEPLOY_REMINDER:-}" ]; then
+  MESSAGE="${MESSAGE} REMINDER: ${POST_DEPLOY_REMINDER}"
+fi
+notify success "${MESSAGE}"
+
+logInfo "Elapsed: ${SECONDS}s"
+exit 0

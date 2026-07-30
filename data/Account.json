@@ -1,0 +1,49 @@
+{
+  "records": [
+    {
+      "attributes": {
+        "type": "Account",
+        "referenceId": "Account_Northwind"
+      },
+      "Name": "Northwind Traders",
+      "Type": "Customer",
+      "Industry": "Manufacturing",
+      "NumberOfEmployees": 420,
+      "BillingStreet": "1 Example Way",
+      "BillingCity": "Springfield",
+      "BillingState": "Illinois",
+      "BillingPostalCode": "62701",
+      "BillingCountry": "United States"
+    },
+    {
+      "attributes": {
+        "type": "Account",
+        "referenceId": "Account_Contoso"
+      },
+      "Name": "Contoso Logistics",
+      "Type": "Customer",
+      "Industry": "Transportation",
+      "NumberOfEmployees": 1150,
+      "BillingStreet": "22 Sample Avenue",
+      "BillingCity": "Riverton",
+      "BillingState": "Ohio",
+      "BillingPostalCode": "45001",
+      "BillingCountry": "United States"
+    },
+    {
+      "attributes": {
+        "type": "Account",
+        "referenceId": "Account_Globex"
+      },
+      "Name": "Globex Health Group",
+      "Type": "Prospect",
+      "Industry": "Healthcare",
+      "NumberOfEmployees": 75,
+      "BillingStreet": "300 Placeholder Blvd",
+      "BillingCity": "Lakeside",
+      "BillingState": "Oregon",
+      "BillingPostalCode": "97001",
+      "BillingCountry": "United States"
+    }
+  ]
+}

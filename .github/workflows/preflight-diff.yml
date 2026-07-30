@@ -1,0 +1,127 @@
+# The missing `plan` step.
+#
+# Salesforce has no `terraform plan`. This workflow builds one:
+#
+#   1. Authenticate to the live target org.
+#   2. Retrieve the org's metadata *directly over the working tree*.
+#   3. Restore paths listed in dev-tools/.diff-ignore (permanent, expected noise).
+#   4. `git diff` — which now reads org -> branch, because the retrieve
+#      overwrote the branch with org state.
+#   5. Invert the +/- prefixes with awk so it reads branch -> org, i.e.
+#      "what this deploy will change in the target org".
+#   6. Upload all three files as a PR artifact.
+#
+# It catches the one thing source review cannot: changes made directly in the
+# org that this deploy would silently overwrite.
+#
+# See docs/07-preflight-diff-and-validate.md
+name: Preflight diff
+
+on:
+  pull_request:
+    branches:
+      - uat-product-a
+      - uat-product-b
+      - prod-product-a
+      - prod-product-b
+
+concurrency:
+  group: preflight-diff-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  diff:
+    name: diff-against-target-org
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Resolve target tier
+        id: tier
+        run: |
+          set -euo pipefail
+          case "${{ github.base_ref }}" in
+            prod-*) echo "name=prod" >> "$GITHUB_OUTPUT" ;;
+            uat-*)  echo "name=uat"  >> "$GITHUB_OUTPUT" ;;
+            *)      echo "::error::Unsupported base branch '${{ github.base_ref }}'"; exit 1 ;;
+          esac
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Authenticate target org
+        uses: ./.github/actions/setup-sf
+        with:
+          auth-url: >-
+            ${{ steps.tier.outputs.name == 'prod'
+                && secrets.SF_AUTH_URL_PROD
+                || secrets.SF_AUTH_URL_UAT }}
+          org-alias: ${{ steps.tier.outputs.name }}
+
+      - name: Retrieve live org metadata over the working tree
+        env:
+          NOTIFY_WEBHOOK_URL: ${{ secrets.NOTIFY_WEBHOOK_URL }}
+          CI_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: ./dev-tools/report-diff ${{ steps.tier.outputs.name }}
+
+      - name: Produce diff
+        run: |
+          set -euo pipefail
+
+          # Restore files that always differ per org and carry no review value.
+          # Without this the signal is buried. See dev-tools/.diff-ignore
+          #
+          # `--pathspec-from-file` treats every line as a pathspec — it has no
+          # comment syntax — so strip comments and blanks first.
+          grep -v -e '^[[:space:]]*#' -e '^[[:space:]]*$' ./dev-tools/.diff-ignore \
+            > "${RUNNER_TEMP}/diff-pathspec.txt" || true
+          if [ -s "${RUNNER_TEMP}/diff-pathspec.txt" ]; then
+            git checkout --pathspec-from-file="${RUNNER_TEMP}/diff-pathspec.txt" || \
+              echo "::warning::One or more .diff-ignore paths did not match; check for stale entries."
+          fi
+
+          git --no-pager status --short
+
+          git diff --ignore-space-change --name-only > diff-summary.txt
+          git diff --ignore-space-change             > diff-full-inverted.txt
+          awk -f ./dev-tools/invert_diff.awk diff-full-inverted.txt > diff-full.txt
+
+          CHANGED=$(wc -l < diff-summary.txt | tr -d ' ')
+          {
+            echo "### Preflight diff vs \`${{ steps.tier.outputs.name }}\`"
+            echo
+            echo "**${CHANGED}** metadata file(s) would change in the target org."
+            echo
+            if [ "${CHANGED}" -eq 0 ]; then
+              echo "_Nothing to deploy — the branch and the org already agree._"
+            else
+              echo '```'
+              head -n 100 diff-summary.txt
+              [ "${CHANGED}" -gt 100 ] && echo "... and $((CHANGED - 100)) more"
+              echo '```'
+              echo
+              echo "Download the **prod-diff / uat-diff** artifact below for the full change."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload diff artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.tier.outputs.name }}-diff-${{ github.sha }}
+          path: |
+            diff-summary.txt
+            diff-full.txt
+            diff-full-inverted.txt
+          retention-days: 30

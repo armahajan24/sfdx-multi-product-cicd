@@ -1,0 +1,62 @@
+#!/usr/bin/env bash
+#
+# import-seed-data — load seed records into an org.
+#
+#   ./dev-tools/import-seed-data [orgAlias]
+#
+# Loads data/seed-plan.json. The plan controls object ORDER and reference
+# resolution, which is the whole difficulty of seeding a relational graph into
+# an empty org: a Contact cannot be inserted before its Account exists, and its
+# AccountId must be rewritten to the Id the new org just assigned.
+#
+# See docs/11-scratch-org-data-seeding.md
+#
+set -euo pipefail
+
+source "$(dirname "$0")/lib/shared-functions.sh"
+
+requireCommands sf jq || exit 1
+loadLocalConfig || exit 1
+
+ALIAS="${1:-${SCRATCH_ORG_ALIAS:-scratch}}"
+PLAN="${PROJECT_ROOT}/data/seed-plan.json"
+
+if [ ! -r "${PLAN}" ]; then
+  logInfo "No seed plan at ${PLAN} — nothing to import."
+  exit 0
+fi
+
+logStep "Importing seed data into '${ALIAS}'"
+
+RECORDS="$(jq -r '[.[].files[]] | length' "${PLAN}" 2>/dev/null || echo "?")"
+logInfo "Plan covers ${RECORDS} record file(s), in the order listed in seed-plan.json."
+
+logCommand sf data import tree --plan data/seed-plan.json --target-org "${ALIAS}"
+
+set +e
+OUTPUT="$(cd "${PROJECT_ROOT}" && sf data import tree \
+  --plan data/seed-plan.json \
+  --target-org "${ALIAS}" \
+  --json 2>&1)"
+EXIT_CODE=$?
+set -e
+
+if [ "${EXIT_CODE}" -ne 0 ] || [ "$(echo "${OUTPUT}" | jq -r '.status // 1' 2>/dev/null)" != "0" ]; then
+  logError "Seed data import failed."
+  echo "${OUTPUT}" | jq -r '.message // .' 2>/dev/null >&2 || echo "${OUTPUT}" >&2
+  echo ""
+  logInfo "The usual causes, in order of likelihood:"
+  logInfo "  1. Object order — a child object is listed before its parent in seed-plan.json"
+  logInfo "  2. A required field that exists in the source org but not in this one"
+  logInfo "  3. A validation rule or required-field trigger firing on insert"
+  logInfo "  4. A record type or picklist value that does not exist in this org"
+  logInfo "  5. A lookup to a User, RecordType, or Queue that has no counterpart here"
+  echo ""
+  logInfo "For records that must run through automation, use setup Apex instead of tree files."
+  logInfo "See docs/11-scratch-org-data-seeding.md"
+  exit 1
+fi
+
+IMPORTED="$(echo "${OUTPUT}" | jq -r '.result | length' 2>/dev/null || echo "?")"
+logSuccess "Imported ${IMPORTED} record(s) into '${ALIAS}'."
+exit 0

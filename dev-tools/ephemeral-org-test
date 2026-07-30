@@ -1,0 +1,163 @@
+#!/usr/bin/env bash
+#
+# ephemeral-org-test — the pull request gate.
+#
+#   ./dev-tools/ephemeral-org-test
+#
+# Builds a complete, disposable, production-shaped Salesforce org, deploys
+# every package into it, seeds it, and runs the full local test suite.
+#
+# Two behaviours worth understanding before you change anything here:
+#
+#   1. It deploys BOTH products into ONE org. That is not how production looks,
+#      and it is the point: a change to `core` that breaks product-b must fail
+#      this gate. A product-scoped gate lets that change through.
+#
+#   2. On failure the org is deliberately NOT deleted, and a login URL is
+#      printed. Debugging a Salesforce failure from a log is guesswork;
+#      debugging it by logging into the failed org takes minutes. The org
+#      expires on its own the next day.
+#
+# See docs/04-pr-validation-ephemeral-orgs.md
+#
+set -euo pipefail
+
+source "$(dirname "$0")/lib/shared-functions.sh"
+
+requireCommands sf jq || exit 1
+loadLocalConfig || exit 1
+loadEnvironment scratch || exit 1
+
+# CI orgs live one day. Long enough to inspect a failure the next morning,
+# short enough that leaked orgs cannot exhaust the Dev Hub's active-org limit.
+ORG_DURATION_DAYS="${SCRATCH_ORG_DURATION_DAYS:-1}"
+CI_ORG_ALIAS="${ORG_ALIAS}"
+
+setStepCount 7
+
+cleanupOnFailure() {
+  logError "Pipeline failed. The scratch org has been LEFT ALIVE for inspection."
+  printOrgLoginUrl "${CI_ORG_ALIAS}"
+  logInfo "It expires automatically in ${ORG_DURATION_DAYS} day(s)."
+}
+
+# ---------------------------------------------------------------------------
+logStep "Creating ephemeral org"
+# ---------------------------------------------------------------------------
+if ! createScratchOrg "${CI_ORG_ALIAS}" "${ORG_DURATION_DAYS}"; then
+  notify failure "PR gate: scratch org creation FAILED."
+  die "Could not create the scratch org. Check Dev Hub limits and the scratch definition."
+fi
+
+# From here on, any failure should leave the org up.
+trap cleanupOnFailure ERR
+
+# ---------------------------------------------------------------------------
+logStep "Installing managed packages"
+# ---------------------------------------------------------------------------
+# The single biggest lever on whether ephemeral-org CI is viable at all.
+# See docs/12-managed-packages-in-scratch-orgs.md
+"${DEVTOOLS_DIR}/install-packages" "${CI_ORG_ALIAS}"
+
+# ---------------------------------------------------------------------------
+logStep "Deploying all packages"
+# ---------------------------------------------------------------------------
+DEPLOY_DIRS=()
+for dir in ${SHARED_DIRS} ${PRODUCT_A_DIRS} ${PRODUCT_B_DIRS}; do
+  DEPLOY_DIRS+=(--source-dir "${dir}")
+done
+for sub in ${OVERLAY_SHARED_SUBDIRS}; do
+  [ -d "${PROJECT_ROOT}/${OVERLAY_DIR}/${sub}" ] && DEPLOY_DIRS+=(--source-dir "${OVERLAY_DIR}/${sub}")
+done
+[ -d "${PROJECT_ROOT}/${OVERLAY_DIR}/experiences" ] && DEPLOY_DIRS+=(--source-dir "${OVERLAY_DIR}/experiences")
+
+logInfo "Deploying ${#DEPLOY_DIRS[@]} target(s) with --test-level ${TEST_LEVEL}"
+
+# Deploy without tests, then run tests separately. A combined run gives one
+# opaque failure; split, you immediately know whether the metadata was invalid
+# or the code was wrong.
+if ! (cd "${PROJECT_ROOT}" && sf project deploy start \
+        --target-org "${CI_ORG_ALIAS}" \
+        "${DEPLOY_DIRS[@]}" \
+        --test-level "${TEST_LEVEL}" \
+        --wait 120 \
+        --ignore-conflicts --ignore-warnings); then
+  notify failure "PR gate: metadata deployment to a fresh scratch org FAILED."
+  die "Deployment failed."
+fi
+logSuccess "All packages deployed."
+
+# ---------------------------------------------------------------------------
+logStep "Assigning permission sets"
+# ---------------------------------------------------------------------------
+# shellcheck disable=SC2086 # deliberate word splitting: space-separated list
+assignPermissionSets "${CI_ORG_ALIAS}" ${SETUP_PERMISSION_SETS:-}
+
+# ---------------------------------------------------------------------------
+logStep "Running setup Apex"
+# ---------------------------------------------------------------------------
+# Setup Apex, not data files, for anything that has to run through triggers,
+# flows, or platform validation. See docs/11 for the decision rule.
+for apex in "${DEVTOOLS_DIR}"/lib/script-files/apex/*.apex; do
+  [ -e "${apex}" ] || continue
+  executeApexFile "${CI_ORG_ALIAS}" "${apex#"${PROJECT_ROOT}"/}"
+done
+
+# ---------------------------------------------------------------------------
+logStep "Seeding data"
+# ---------------------------------------------------------------------------
+if [ "${SEED_DATA:-false}" = "true" ]; then
+  "${DEVTOOLS_DIR}/import-seed-data" "${CI_ORG_ALIAS}"
+else
+  logInfo "Seeding disabled for this environment."
+fi
+
+# ---------------------------------------------------------------------------
+logStep "Running Apex tests"
+# ---------------------------------------------------------------------------
+mkdir -p "${PROJECT_ROOT}/temp/apex-test-results"
+
+# --result-format json plus an output directory: the JSON is parsed below for a
+# reliable pass/fail, and the directory content is uploaded as an artifact so a
+# failure is diagnosable without re-running anything.
+set +e
+(cd "${PROJECT_ROOT}" && sf apex run test \
+  --target-org "${CI_ORG_ALIAS}" \
+  --test-level "${POST_DEPLOY_TEST_LEVEL:-RunLocalTests}" \
+  --code-coverage \
+  --result-format json \
+  --output-dir ./temp/apex-test-results \
+  --wait 180 > ./temp/apex-test-results/summary.json)
+TEST_EXIT=$?
+set -e
+
+RESULT_FILE="${PROJECT_ROOT}/temp/apex-test-results/summary.json"
+if [ ! -s "${RESULT_FILE}" ]; then
+  notify failure "PR gate: the test run produced no results (timeout or org failure)."
+  die "No test results. The run timed out or the org became unavailable."
+fi
+
+FAILING="$(jq -r '.result.summary.failing // "0"' "${RESULT_FILE}")"
+PASSING="$(jq -r '.result.summary.passing // "0"' "${RESULT_FILE}")"
+COVERAGE="$(jq -r '.result.summary.testRunCoverage // "n/a"' "${RESULT_FILE}")"
+
+logInfo "Passing: ${PASSING}   Failing: ${FAILING}   Coverage: ${COVERAGE}"
+
+if [ "${FAILING}" != "0" ] || [ "${TEST_EXIT}" -ne 0 ]; then
+  logError "${FAILING} test(s) failed:"
+  jq -r '.result.tests[]
+         | select(.Outcome == "Fail")
+         | "  \(.ApexClass.Name).\(.MethodName): \(.Message)"' "${RESULT_FILE}" >&2 || true
+  notify failure "PR gate: ${FAILING} Apex test(s) FAILED."
+  die "Test failures."
+fi
+
+# ---------------------------------------------------------------------------
+logStep "Tearing down"
+# ---------------------------------------------------------------------------
+trap - ERR
+deleteScratchOrg "${CI_ORG_ALIAS}"
+
+notify success "PR gate passed: ${PASSING} tests, coverage ${COVERAGE}."
+logInfo "Elapsed: ${SECONDS}s"
+exit 0

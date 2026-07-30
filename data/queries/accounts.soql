@@ -1,0 +1,22 @@
+-- Seed extraction query: reference accounts.
+-- Keep the WHERE clause narrow. Every record you export is a record CI has to
+-- load on every scratch org build, and a record you must sanitize before commit.
+--
+-- Usage:
+--   ./dev-tools/export-seed-data uat
+--
+-- Do NOT add Id, audit fields (CreatedById, LastModifiedDate), or OwnerId.
+-- `sf data export tree` drops Ids for you, but ownership and audit references
+-- point at users that will not exist in a scratch org.
+SELECT Name,
+       Type,
+       Industry,
+       NumberOfEmployees,
+       BillingStreet,
+       BillingCity,
+       BillingState,
+       BillingPostalCode,
+       BillingCountry
+FROM Account
+WHERE Type = 'Customer'
+LIMIT 20

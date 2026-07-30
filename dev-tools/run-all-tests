@@ -1,0 +1,67 @@
+#!/usr/bin/env bash
+#
+# run-all-tests — run the Apex test suite against an org.
+#
+#   ./dev-tools/run-all-tests              # your default scratch org
+#   ./dev-tools/run-all-tests my-org-alias
+#
+# The same test invocation the PR gate uses, so "it passes locally" and "it
+# passes in CI" mean the same thing.
+#
+set -euo pipefail
+
+source "$(dirname "$0")/lib/shared-functions.sh"
+
+requireCommands sf jq || exit 1
+loadLocalConfig || exit 1
+
+ALIAS="${1:-${SCRATCH_ORG_ALIAS:-scratch}}"
+OUTPUT_DIR="${PROJECT_ROOT}/temp/apex-test-results"
+
+logStep "Running Apex tests against '${ALIAS}'"
+mkdir -p "${OUTPUT_DIR}"
+
+set +e
+(cd "${PROJECT_ROOT}" && sf apex run test \
+  --target-org "${ALIAS}" \
+  --test-level RunLocalTests \
+  --code-coverage \
+  --result-format json \
+  --output-dir ./temp/apex-test-results \
+  --wait 180 > "${OUTPUT_DIR}/summary.json")
+EXIT_CODE=$?
+set -e
+
+if [ ! -s "${OUTPUT_DIR}/summary.json" ]; then
+  die "No test results were produced. The run timed out, or the org is unreachable."
+fi
+
+PASSING="$(jq -r '.result.summary.passing // 0'  "${OUTPUT_DIR}/summary.json")"
+FAILING="$(jq -r '.result.summary.failing // 0'  "${OUTPUT_DIR}/summary.json")"
+SKIPPED="$(jq -r '.result.summary.skipped // 0'  "${OUTPUT_DIR}/summary.json")"
+COVERAGE="$(jq -r '.result.summary.testRunCoverage // "n/a"' "${OUTPUT_DIR}/summary.json")"
+ORG_COVERAGE="$(jq -r '.result.summary.orgWideCoverage // "n/a"' "${OUTPUT_DIR}/summary.json")"
+
+echo ""
+logInfo "Passing:        ${PASSING}"
+logInfo "Failing:        ${FAILING}"
+logInfo "Skipped:        ${SKIPPED}"
+logInfo "Run coverage:   ${COVERAGE}"
+logInfo "Org coverage:   ${ORG_COVERAGE}   (Salesforce requires 75% to deploy to production)"
+
+if [ "${FAILING}" != "0" ] || [ "${EXIT_CODE}" -ne 0 ]; then
+  echo ""
+  logError "Failing tests:"
+  # Filter on Fail, not Pass. Getting this predicate backwards prints the
+  # passing tests under a "Failures" heading and is genuinely hard to notice.
+  jq -r '.result.tests[]
+         | select(.Outcome == "Fail")
+         | "  \(.ApexClass.Name).\(.MethodName)\n      \(.Message // "no message")"' \
+    "${OUTPUT_DIR}/summary.json" >&2
+  echo ""
+  logInfo "Full results: ${OUTPUT_DIR}"
+  exit 1
+fi
+
+logSuccess "All ${PASSING} tests passed."
+exit 0

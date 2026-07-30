@@ -1,0 +1,102 @@
+#!/usr/bin/env bash
+#
+# report-diff — retrieve live org metadata over the working tree.
+#
+#   ./dev-tools/report-diff <environment>
+#   ./dev-tools/report-diff prod
+#
+# This is step one of building the `plan` step Salesforce does not provide.
+#
+# It looks destructive because it is: `sf project retrieve start` writes the
+# org's version of each file directly into your checkout. That is deliberate.
+# Afterwards, `git diff` compares "what the org has" against "what the branch
+# has", and the caller inverts the sign to read it as "what deploying this
+# branch would change in the org".
+#
+#   report-diff  ->  git checkout --pathspec-from-file=.diff-ignore
+#                ->  git diff
+#                ->  awk -f invert_diff.awk
+#
+# NEVER run this on a checkout with uncommitted work you care about. In CI that
+# is guaranteed; locally, commit or stash first.
+#
+# See docs/07-preflight-diff-and-validate.md
+#
+set -euo pipefail
+
+source "$(dirname "$0")/lib/shared-functions.sh"
+
+ENVIRONMENT="${1:-}"
+if [ -z "${ENVIRONMENT}" ]; then
+  echo "Usage: ./dev-tools/report-diff <environment>"
+  exit 1
+fi
+
+requireCommands sf jq git || exit 1
+loadLocalConfig || exit 1
+loadEnvironment "${ENVIRONMENT}" || exit 1
+
+# Guard: this overwrites tracked files. Refuse to run over uncommitted work
+# unless the caller is CI or has explicitly opted in.
+if ! isCI && [ -z "${DEVTOOLS_ASSUME_YES:-}" ]; then
+  if [ -n "$(cd "${PROJECT_ROOT}" && git status --porcelain)" ]; then
+    logError "Working tree is dirty. This script overwrites tracked files with org metadata."
+    logInfo "Commit or stash first, or re-run with DEVTOOLS_ASSUME_YES=1 if you are sure."
+    exit 1
+  fi
+fi
+
+# ---------------------------------------------------------------------------
+# What to retrieve.
+#
+# Retrieving *everything* is slow and floods the diff with metadata nobody
+# reviews (installed package components, org-managed settings, auto-generated
+# layouts). Retrieving too little means a change deploys unreviewed.
+#
+# This list is the compromise: the metadata types where an unnoticed
+# org-vs-branch divergence actually causes an incident. Tune it for your org and
+# revisit it when something surprises you in production.
+# ---------------------------------------------------------------------------
+DIFF_TYPES="classes triggers flows lwc aura objects pages permissionsets flexipages layouts staticresources"
+
+setStepCount 2
+
+logStep "Retrieving metadata from '${ORG_ALIAS}'"
+
+RETRIEVE_TARGETS=()
+for dir in ${SHARED_DIRS} ${PRODUCT_A_DIRS:-} ${PRODUCT_B_DIRS:-}; do
+  # org-baseline and coverage-support never exist in a real org — retrieving
+  # them would produce a diff claiming production is missing everything.
+  case "${dir}" in
+    org-baseline | coverage-support) continue ;;
+  esac
+  for type in ${DIFF_TYPES}; do
+    path="${dir}/main/default/${type}"
+    [ -d "${PROJECT_ROOT}/${path}" ] && RETRIEVE_TARGETS+=(--source-dir "${path}")
+  done
+done
+
+if [ ${#RETRIEVE_TARGETS[@]} -eq 0 ]; then
+  die "Nothing to retrieve. Check SHARED_DIRS / PRODUCT_*_DIRS in dev-tools/environments/${ENVIRONMENT}.env"
+fi
+
+logInfo "Retrieving ${#RETRIEVE_TARGETS[@]} metadata path(s)."
+
+# Retrieve in one call rather than per-directory. Each retrieve is a round trip
+# plus a metadata-API job; a dozen of them is minutes of pure latency.
+if ! (cd "${PROJECT_ROOT}" && sf project retrieve start \
+        --target-org "${ORG_ALIAS}" \
+        "${RETRIEVE_TARGETS[@]}" \
+        --wait "${RETRIEVE_WAIT_MINUTES:-60}" \
+        --ignore-conflicts); then
+  notify failure "Metadata retrieve from *${ENVIRONMENT}* FAILED — preflight diff unavailable."
+  die "Retrieve failed. The diff for this PR cannot be trusted; do not merge on its absence."
+fi
+
+logStep "Summary"
+
+CHANGED="$(cd "${PROJECT_ROOT}" && git diff --ignore-space-change --name-only | wc -l | tr -d ' ')"
+logSuccess "Retrieve complete. ${CHANGED} file(s) differ between the org and this branch."
+logInfo "The caller now inverts this diff — see .github/workflows/preflight-diff.yml"
+
+exit 0

@@ -1,0 +1,126 @@
+#!/usr/bin/env bash
+#
+# install-packages — get managed packages into an org.
+#
+#   ./dev-tools/install-packages [orgAlias] [--mode metadata|install]
+#
+# Two strategies, both driven by dev-tools/packages.conf:
+#
+#   metadata (default)
+#     Deploys installedPackage metadata from dev-tools/one-time-deploy/.
+#     One deployment, all packages, typically a couple of minutes.
+#     This is what makes ephemeral-org CI viable — see the timing note below.
+#
+#   install
+#     Runs `sf package install` per package, in dependency order.
+#     Slower, but supports installation keys, upgrade control, and packages
+#     the metadata route refuses.
+#
+# Why the default matters:
+#   A realistic enterprise package set takes 20-40 minutes to install via
+#   `sf package install`. Add that to every pull request and ephemeral-org CI
+#   stops being something anyone will tolerate. The metadata route turns the
+#   same work into a single deployment. If your PR gate is too slow to use,
+#   this is the first place to look.
+#
+# See docs/12-managed-packages-in-scratch-orgs.md
+#
+set -euo pipefail
+
+source "$(dirname "$0")/lib/shared-functions.sh"
+
+requireCommands sf jq || exit 1
+loadLocalConfig || exit 1
+
+ALIAS="${1:-${SCRATCH_ORG_ALIAS:-scratch}}"
+MODE="metadata"
+
+shift || true
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --mode) MODE="${2:-}"; shift 2 ;;
+    *) die "Unknown argument '$1'. Usage: install-packages [orgAlias] [--mode metadata|install]" ;;
+  esac
+done
+
+MANIFEST="${DEVTOOLS_DIR}/packages.conf"
+[ -r "${MANIFEST}" ] || die "Missing ${MANIFEST}"
+
+case "${MODE}" in
+
+  metadata)
+    PKG_DIR="${DEVTOOLS_DIR}/one-time-deploy"
+    if [ ! -d "${PKG_DIR}/installedPackages" ] || \
+       [ -z "$(ls -A "${PKG_DIR}/installedPackages"/*.installedPackage-meta.xml 2>/dev/null)" ]; then
+      logWarning "No installedPackage metadata found in ${PKG_DIR}/installedPackages/"
+      logInfo "Either add it (see that directory's README) or run with --mode install."
+      exit 0
+    fi
+
+    logStep "Installing managed packages via metadata deployment"
+    if ! (cd "${PROJECT_ROOT}" && sf project deploy start \
+            --target-org "${ALIAS}" \
+            --source-dir "dev-tools/one-time-deploy" \
+            --test-level NoTestRun \
+            --wait 60 \
+            --ignore-conflicts --ignore-warnings); then
+      logError "Managed package deployment failed."
+      logInfo "Common causes:"
+      logInfo "  * a package version is not available to this Dev Hub"
+      logInfo "  * the scratch org edition or features do not satisfy a package's requirements"
+      logInfo "  * the packages are listed out of dependency order"
+      logInfo "See docs/12-managed-packages-in-scratch-orgs.md"
+      exit 1
+    fi
+    logSuccess "Managed packages installed."
+    ;;
+
+  install)
+    logStep "Installing managed packages via sf package install"
+
+    # Strip comments and blanks, then read the pipe-separated manifest.
+    while IFS='|' read -r name version_id key_var notes; do
+      name="$(echo "${name}" | xargs)"
+      version_id="$(echo "${version_id}" | xargs)"
+      key_var="$(echo "${key_var}" | xargs)"
+      [ -n "${name}" ] || continue
+
+      if [[ ! "${version_id}" =~ ^04t ]]; then
+        die "'${name}' has version id '${version_id}', which is not a 04t subscriber package version id. See packages.conf."
+      fi
+
+      logInfo "Installing ${name} (${version_id})${notes:+ — ${notes# }}"
+
+      CMD=(sf package install
+        --package "${version_id}"
+        --target-org "${ALIAS}"
+        --wait 60          # minutes to wait for install to finish
+        --publish-wait 20  # minutes to wait for the version to be available
+        --no-prompt
+        --security-type AdminsOnly
+        --upgrade-type Mixed)
+
+      if [ "${key_var}" != "-" ] && [ -n "${key_var}" ]; then
+        if [ -z "${!key_var:-}" ]; then
+          die "'${name}' needs an installation key from \$${key_var}, which is not set."
+        fi
+        CMD+=(--installation-key "${!key_var}")
+      fi
+
+      # Print without the key.
+      logCommand sf package install --package "${version_id}" --target-org "${ALIAS}"
+
+      if ! (cd "${PROJECT_ROOT}" && "${CMD[@]}"); then
+        die "Failed to install ${name}. Check dependency order in packages.conf."
+      fi
+      logSuccess "${name} installed."
+    done < <(grep -v -e '^[[:space:]]*#' -e '^[[:space:]]*$' "${MANIFEST}")
+    ;;
+
+  *)
+    die "Unknown mode '${MODE}'. Use 'metadata' or 'install'."
+    ;;
+esac
+
+logInfo "Elapsed: ${SECONDS}s"
+exit 0

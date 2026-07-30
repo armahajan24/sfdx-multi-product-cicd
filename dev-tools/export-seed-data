@@ -1,0 +1,131 @@
+#!/usr/bin/env bash
+#
+# export-seed-data — pull seed records out of an upstream org.
+#
+#   ./dev-tools/export-seed-data <sourceOrgAlias>
+#   ./dev-tools/export-seed-data uat
+#
+# Extracts the records described by data/queries/*.soql into SFDX tree format
+# in data/, then performs a first-pass sanitization.
+#
+#   *** READ THIS ***
+#
+#   Records exported from a real org are REAL CUSTOMER DATA until you clean
+#   them. This script's sanitization pass is a helper, not a guarantee. Read the
+#   git diff before you commit, every time. Once it is in git history, removing
+#   it is a history rewrite, not a delete.
+#
+#   Prefer a sandbox or UAT org as the source. Exporting from production should
+#   need a reason you can say out loud.
+#
+# See docs/11-scratch-org-data-seeding.md
+#
+set -euo pipefail
+
+source "$(dirname "$0")/lib/shared-functions.sh"
+
+SOURCE_ORG="${1:-}"
+[ -n "${SOURCE_ORG}" ] || { echo "Usage: ./dev-tools/export-seed-data <sourceOrgAlias>"; exit 1; }
+
+requireCommands sf jq || exit 1
+loadLocalConfig || exit 1
+
+DATA_DIR="${PROJECT_ROOT}/data"
+QUERY_DIR="${DATA_DIR}/queries"
+[ -d "${QUERY_DIR}" ] || die "No query directory at ${QUERY_DIR}"
+
+setStepCount 4
+
+logStep "Confirming source"
+logWarning "You are about to export records from org '${SOURCE_ORG}' into ${DATA_DIR}."
+logWarning "Everything in that directory is committed and public."
+confirmOrAbort "Continue?"
+
+# ---------------------------------------------------------------------------
+logStep "Exporting"
+# ---------------------------------------------------------------------------
+#
+# `--plan` is the flag that makes this work. Without it you get flat files with
+# raw org Ids in every lookup field, and the import fails on the first
+# relationship. With it, sf emits a plan file plus per-object files using
+# "@reference" placeholders, so the object graph survives the round trip into
+# an org where none of those Ids exist.
+#
+# Combine the queries into a single export so cross-object references resolve.
+QUERY_ARGS=()
+for q in "${QUERY_DIR}"/*.soql; do
+  [ -e "${q}" ] || continue
+  # Strip SQL comments and collapse to one line — sf wants a single query string.
+  query="$(grep -v -e '^[[:space:]]*--' -e '^[[:space:]]*$' "${q}" | tr '\n' ' ' | sed 's/  */ /g')"
+  logInfo "$(basename "${q}"): ${query:0:80}..."
+  QUERY_ARGS+=(--query "${query}")
+done
+
+[ ${#QUERY_ARGS[@]} -gt 0 ] || die "No .soql files found in ${QUERY_DIR}"
+
+(cd "${DATA_DIR}" && sf data export tree \
+  --target-org "${SOURCE_ORG}" \
+  "${QUERY_ARGS[@]}" \
+  --plan \
+  --prefix seed \
+  --output-dir .) || die "Export failed. Check your SOQL and the org's field-level security."
+
+logSuccess "Exported to ${DATA_DIR}"
+
+# ---------------------------------------------------------------------------
+logStep "Sanitizing"
+# ---------------------------------------------------------------------------
+#
+# First pass only. What it does:
+#   * rewrites every email address to @example.com
+#   * strips audit and ownership fields, which reference users that will not
+#     exist in a scratch org and which leak real names
+#   * strips Ids that survived the export
+#
+# What it does NOT do: recognise PII in a free-text field, a phone number in a
+# description, or a real company name in an Account. That is your job.
+SANITIZED=0
+for file in "${DATA_DIR}"/*.json; do
+  [ -e "${file}" ] || continue
+  case "$(basename "${file}")" in
+    *-plan.json | seed-plan.json) continue ;;
+  esac
+
+  tmp="${file}.tmp"
+  jq '
+    def scrub_emails:
+      walk(
+        if type == "string" and test("^[^@[:space:]]+@[^@[:space:]]+\\.[^@[:space:]]+$")
+        then (split("@")[0] + "@example.com")
+        else . end
+      );
+    def drop_system_fields:
+      walk(
+        if type == "object"
+        then del(.Id, .OwnerId, .CreatedById, .CreatedDate,
+                 .LastModifiedById, .LastModifiedDate, .SystemModstamp)
+        else . end
+      );
+    scrub_emails | drop_system_fields
+  ' "${file}" > "${tmp}" && mv "${tmp}" "${file}"
+  SANITIZED=$((SANITIZED + 1))
+done
+logSuccess "Sanitized ${SANITIZED} record file(s)."
+
+# ---------------------------------------------------------------------------
+logStep "Review"
+# ---------------------------------------------------------------------------
+RECORD_COUNT="$(jq -s '[.[] | .records // [] | length] | add // 0' "${DATA_DIR}"/*.json 2>/dev/null || echo "?")"
+
+echo ""
+logWarning "Do not commit yet. Review first:"
+logInfo "  git diff --stat -- data/"
+logInfo "  git diff -- data/          # read it, do not skim it"
+echo ""
+logInfo "Exported roughly ${RECORD_COUNT} record(s)."
+logInfo "Limits: sf data import tree accepts 200 records per file, 2000 per plan."
+logInfo "If you are near either number, you are seeding too much for a CI gate — trim the queries."
+echo ""
+logInfo "Then verify the round trip before trusting it:"
+logInfo "  ./dev-tools/import-seed-data scratch"
+exit 0

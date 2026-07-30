@@ -1,0 +1,84 @@
+# Check-only deployment against production, on the PR — before the merge.
+#
+# `sf project deploy validate` performs a real deployment against the real org,
+# runs the real tests, and then rolls everything back. If this passes, the merge
+# will deploy. If it fails, you found out on the PR instead of on the branch that
+# is supposed to be releasable.
+#
+# Pairs with preflight-diff.yml: the diff tells you WHAT will change, this tells
+# you WHETHER it will succeed.
+#
+# See docs/07-preflight-diff-and-validate.md
+name: Preflight validate
+
+on:
+  pull_request:
+    branches:
+      - prod-product-a
+      - prod-product-b
+
+concurrency:
+  group: preflight-validate-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    name: validate-against-production
+    runs-on: ubuntu-latest
+    # A check-only deploy runs the full specified test suite. It is as slow as
+    # the real deployment, because it *is* the real deployment minus the commit.
+    timeout-minutes: 180
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Resolve product
+        id: target
+        run: |
+          set -euo pipefail
+          case "${{ github.base_ref }}" in
+            prod-product-a) echo "product=product-a" >> "$GITHUB_OUTPUT" ;;
+            prod-product-b) echo "product=product-b" >> "$GITHUB_OUTPUT" ;;
+            *) echo "::error::Unsupported base branch '${{ github.base_ref }}'"; exit 1 ;;
+          esac
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Authenticate production org
+        uses: ./.github/actions/setup-sf
+        with:
+          auth-url: ${{ secrets.SF_AUTH_URL_PROD }}
+          org-alias: prod
+
+      - name: Validate deployment
+        env:
+          NOTIFY_WEBHOOK_URL: ${{ secrets.NOTIFY_WEBHOOK_URL }}
+          CI_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: ./dev-tools/validate prod ${{ steps.target.outputs.product }}
+
+      - name: Summarize
+        if: always()
+        run: |
+          {
+            echo "### Preflight validate — \`${{ steps.target.outputs.product }}\` vs production"
+            echo
+            if [ "${{ job.status }}" = "success" ]; then
+              echo ":white_check_mark: Check-only deployment succeeded. This merge should deploy cleanly."
+            else
+              echo ":x: Check-only deployment failed. Do **not** merge — the same failure will occur on deploy."
+            fi
+            echo
+            echo "> Note: this validation is not reused as a quick deploy. The merge runs a"
+            echo "> fresh deployment with its own test run. See docs/05."
+          } >> "$GITHUB_STEP_SUMMARY"

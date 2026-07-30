@@ -1,0 +1,82 @@
+name: Set up Salesforce CLI
+description: >
+  Installs the Salesforce CLI (sf v2) and authenticates a target org from a
+  stored SFDX auth URL. Every Salesforce workflow in this repo starts with this.
+
+inputs:
+  auth-url:
+    description: >
+      The org's sfdxAuthUrl (force://...). Always pass this from a secret —
+      never a literal, never an input default. See docs/10.
+    required: true
+  org-alias:
+    description: Alias to assign the authenticated org (e.g. devhub, qa, uat, prod).
+    required: true
+  set-default-dev-hub:
+    description: Set this org as the default Dev Hub. Required for scratch org creation.
+    required: false
+    default: "false"
+  sf-version:
+    description: >
+      Version of @salesforce/cli to install. Pin this to a specific version in
+      production pipelines — a CLI release that changes flag behaviour will
+      otherwise break every workflow at once, with no commit to blame.
+    required: false
+    default: "latest"
+
+runs:
+  using: composite
+  steps:
+    - name: Install Salesforce CLI
+      shell: bash
+      run: |
+        set -euo pipefail
+        npm install --global "@salesforce/cli@${{ inputs.sf-version }}"
+        sf --version
+
+    - name: Authenticate to org
+      shell: bash
+      env:
+        # Passed via env, not interpolated into the run block, so the value
+        # never appears in the rendered command line.
+        SF_AUTH_URL: ${{ inputs.auth-url }}
+        ORG_ALIAS: ${{ inputs.org-alias }}
+        SET_DEFAULT_HUB: ${{ inputs.set-default-dev-hub }}
+      run: |
+        set -euo pipefail
+
+        if [ -z "${SF_AUTH_URL}" ]; then
+          echo "::error::auth-url is empty. The secret is missing or not exposed to this job."
+          echo "::error::If this job runs on a pull_request from a fork, secrets are unavailable by design."
+          exit 1
+        fi
+
+        # umask before writing: the auth URL is a live credential and the
+        # runner's temp dir is shared with every other step in the job.
+        umask 077
+        AUTH_FILE="${RUNNER_TEMP}/sfdx-auth-url.txt"
+        printf '%s' "${SF_AUTH_URL}" > "${AUTH_FILE}"
+
+        FLAGS=(--sfdx-url-file "${AUTH_FILE}" --alias "${ORG_ALIAS}" --set-default)
+        if [ "${SET_DEFAULT_HUB}" = "true" ]; then
+          FLAGS+=(--set-default-dev-hub)
+        fi
+
+        # Never `set -x` around this command.
+        if ! sf org login sfdx-url "${FLAGS[@]}"; then
+          rm -f "${AUTH_FILE}"
+          echo "::error::Authentication failed for org alias '${ORG_ALIAS}'."
+          echo "::error::Most likely the refresh token has expired. See docs/10-org-auth-and-secret-rotation.md"
+          exit 1
+        fi
+
+        rm -f "${AUTH_FILE}"
+        echo "Authenticated as alias '${ORG_ALIAS}'."
+
+    - name: Report org identity
+      shell: bash
+      run: |
+        set -euo pipefail
+        # Deliberately NOT --verbose: that would print the auth URL into the log.
+        sf org display --target-org "${{ inputs.org-alias }}" --json \
+          | jq -r '"Org: \(.result.username) (\(.result.id)) @ \(.result.instanceUrl)"'

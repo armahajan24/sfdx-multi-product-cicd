@@ -1,0 +1,46 @@
+# UAT release. Same shape as QA — only the tier and the GitHub Environment differ.
+name: Release · UAT
+
+on:
+  push:
+    branches:
+      - uat-product-a
+      - uat-product-b
+    paths:
+      - "core/**"
+      - "product-a/**"
+      - "product-b/**"
+      - "dev-tools/**"
+      - ".github/workflows/**"
+
+concurrency:
+  group: release-${{ github.ref_name }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  product-a:
+    if: github.ref_name == 'uat-product-a'
+    uses: ./.github/workflows/deploy.yml
+    with:
+      environment: uat
+      product: product-a
+      gh-environment: uat-product-a
+      timeout-minutes: 90
+    secrets:
+      SF_AUTH_URL: ${{ secrets.SF_AUTH_URL_UAT }}
+      NOTIFY_WEBHOOK_URL: ${{ secrets.NOTIFY_WEBHOOK_URL }}
+
+  product-b:
+    if: github.ref_name == 'uat-product-b'
+    uses: ./.github/workflows/deploy.yml
+    with:
+      environment: uat
+      product: product-b
+      gh-environment: uat-product-b
+      timeout-minutes: 90
+    secrets:
+      SF_AUTH_URL: ${{ secrets.SF_AUTH_URL_UAT }}
+      NOTIFY_WEBHOOK_URL: ${{ secrets.NOTIFY_WEBHOOK_URL }}

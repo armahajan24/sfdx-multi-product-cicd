@@ -1,0 +1,85 @@
+#!/usr/bin/env bash
+#
+# print-auth-url — harvest an org's SFDX auth URL for a CI secret.
+#
+#   ./dev-tools/print-auth-url <orgAlias>
+#   ./dev-tools/print-auth-url prod
+#
+# Prints ONLY the sfdxAuthUrl field.
+#
+# The usual instruction is "run sf org display --verbose --json and copy the
+# sfdxAuthUrl". That works, and it also dumps a live access token, the instance
+# URL, and the username into your terminal scrollback — which then ends up in a
+# screenshot, a pasted snippet, or a shell history file. This prints one line.
+#
+#   *** The output is a live credential. ***
+#
+#   Anyone holding it has full API access to that org as that user, without a
+#   password and without MFA. Treat it exactly like a password:
+#     - paste it straight into the GitHub secret, nowhere else
+#     - do not send it over chat or email
+#     - clear your terminal afterwards
+#
+# Full runbook: docs/10-org-auth-and-secret-rotation.md
+#
+set -euo pipefail
+
+source "$(dirname "$0")/lib/shared-functions.sh"
+
+ORG_ALIAS="${1:-}"
+if [ -z "${ORG_ALIAS}" ]; then
+  cat <<'USAGE'
+Usage: ./dev-tools/print-auth-url <orgAlias>
+
+If the org is not authenticated yet, sign in first — as the CI service
+account, not as yourself:
+
+    sf org login web --alias prod
+
+Then:
+
+    ./dev-tools/print-auth-url prod
+USAGE
+  exit 1
+fi
+
+requireCommands sf jq || exit 1
+
+if ! sf org display --target-org "${ORG_ALIAS}" --json >/dev/null 2>&1; then
+  logError "Org alias '${ORG_ALIAS}' is not authenticated."
+  logInfo "Sign in first:  sf org login web --alias ${ORG_ALIAS}"
+  exit 1
+fi
+
+# Identity check, printed before the credential, so a wrong-org paste is caught
+# before it becomes a wrong-org deployment.
+IDENTITY="$(sf org display --target-org "${ORG_ALIAS}" --json | jq -r '.result.username + "  @  " + .result.instanceUrl')"
+
+AUTH_URL="$(sf org display --target-org "${ORG_ALIAS}" --verbose --json | jq -r '.result.sfdxAuthUrl // empty')"
+
+if [ -z "${AUTH_URL}" ]; then
+  logError "No sfdxAuthUrl available for '${ORG_ALIAS}'."
+  logInfo "This happens when the org was authenticated by a method that stores no refresh token,"
+  logInfo "such as JWT bearer flow or an access-token-only login."
+  logInfo "Re-authenticate with the web flow:  sf org login web --alias ${ORG_ALIAS}"
+  exit 1
+fi
+
+cat <<EOF
+
+  Org:  ${IDENTITY}
+
+  Confirm that is the org and the service account you intend before copying.
+
+  Paste the line below into the GitHub secret for this tier
+  (Settings > Secrets and variables > Actions):
+
+EOF
+
+printf '%s\n' "${AUTH_URL}"
+
+cat <<'EOF'
+
+  Then clear your scrollback:  clear && printf '\033[3J'
+
+EOF

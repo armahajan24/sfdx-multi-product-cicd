@@ -1,0 +1,89 @@
+#!/usr/bin/env bash
+#
+# rebuild-scratch-org — build a local development org from nothing.
+#
+#   ./dev-tools/rebuild-scratch-org               # both products
+#   ./dev-tools/rebuild-scratch-org product-a     # core + product-a only
+#
+# Deliberately the same code path as the CI gate (dev-tools/ephemeral-org-test),
+# minus the teardown and with a longer org lifetime. If your org builds here it
+# will build in CI, and that property is worth more than the few lines of
+# duplication it costs.
+#
+# Destroys your existing scratch org. It will ask first, unless you are in CI
+# or have set DEVTOOLS_ASSUME_YES.
+#
+set -euo pipefail
+
+source "$(dirname "$0")/lib/shared-functions.sh"
+
+PRODUCT_FILTER="${1:-all}"
+
+requireCommands sf jq || exit 1
+loadLocalConfig || exit 1
+loadEnvironment scratch || exit 1
+
+ALIAS="${SCRATCH_ORG_ALIAS:-scratch}"
+DAYS="${SCRATCH_ORG_DURATION_DAYS:-7}"
+
+case "${PRODUCT_FILTER}" in
+  all)       PRODUCT_DIRS="${PRODUCT_A_DIRS} ${PRODUCT_B_DIRS}" ;;
+  product-a) PRODUCT_DIRS="${PRODUCT_A_DIRS}" ;;
+  product-b) PRODUCT_DIRS="${PRODUCT_B_DIRS}" ;;
+  *) die "Unknown product '${PRODUCT_FILTER}'. Use: all | product-a | product-b" ;;
+esac
+
+setStepCount 8
+
+logStep "Confirming"
+logInfo "About to DELETE and rebuild scratch org '${ALIAS}'."
+logInfo "Deploying: ${SHARED_DIRS} ${PRODUCT_DIRS}"
+confirmOrAbort "Destroy '${ALIAS}' and rebuild?"
+
+logStep "Deleting existing org"
+deleteScratchOrg "${ALIAS}"
+
+logStep "Creating scratch org"
+createScratchOrg "${ALIAS}" "${DAYS}" || die "Scratch org creation failed."
+
+logStep "Installing managed packages"
+"${DEVTOOLS_DIR}/install-packages" "${ALIAS}"
+
+logStep "Deploying metadata"
+DEPLOY_DIRS=()
+for dir in ${SHARED_DIRS} ${PRODUCT_DIRS}; do
+  DEPLOY_DIRS+=(--source-dir "${dir}")
+done
+for sub in ${OVERLAY_SHARED_SUBDIRS}; do
+  [ -d "${PROJECT_ROOT}/${OVERLAY_DIR}/${sub}" ] && DEPLOY_DIRS+=(--source-dir "${OVERLAY_DIR}/${sub}")
+done
+[ -d "${PROJECT_ROOT}/${OVERLAY_DIR}/experiences" ] && DEPLOY_DIRS+=(--source-dir "${OVERLAY_DIR}/experiences")
+
+(cd "${PROJECT_ROOT}" && sf project deploy start \
+  --target-org "${ALIAS}" \
+  "${DEPLOY_DIRS[@]}" \
+  --test-level NoTestRun \
+  --wait 120 \
+  --ignore-conflicts --ignore-warnings) || die "Deployment failed."
+
+logStep "Assigning permission sets"
+# shellcheck disable=SC2086 # deliberate word splitting
+assignPermissionSets "${ALIAS}" ${SETUP_PERMISSION_SETS:-}
+
+logStep "Running setup Apex and seeding data"
+for apex in "${DEVTOOLS_DIR}"/lib/script-files/apex/*.apex; do
+  [ -e "${apex}" ] || continue
+  executeApexFile "${ALIAS}" "${apex#"${PROJECT_ROOT}"/}"
+done
+[ "${SEED_DATA:-false}" = "true" ] && "${DEVTOOLS_DIR}/import-seed-data" "${ALIAS}"
+
+logStep "Resetting source tracking"
+# Without this, everything you just deployed shows up as local changes and the
+# next `sf project deploy preview` is unreadable.
+resetSourceTracking "${ALIAS}"
+
+echo ""
+logSuccess "Scratch org '${ALIAS}' is ready (${DAYS} day(s))."
+logInfo "Open it with:  sf org open --target-org ${ALIAS}"
+logInfo "Run the tests: ./dev-tools/run-all-tests"
+logInfo "Elapsed: ${SECONDS}s"

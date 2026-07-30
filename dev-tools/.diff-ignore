@@ -1,0 +1,27 @@
+# Paths excluded from the preflight diff.
+#
+# Consumed as a git pathspec file. Note that `--pathspec-from-file` has no
+# notion of comments — every line is a pathspec — so the caller strips comment
+# and blank lines before handing it to git:
+#
+#   grep -v -e '^[[:space:]]*#' -e '^[[:space:]]*$' dev-tools/.diff-ignore > pathspec.txt
+#   git checkout --pathspec-from-file=pathspec.txt
+#
+# That restores the repository's version of these files *after* the org
+# retrieve has overwritten them, so they contribute nothing to the diff.
+#
+# Add a path here only when it differs between the org and the branch on
+# EVERY run, for a structural reason, and reviewing it has never once caught a
+# real problem. Typical members:
+#
+#   * Experience Cloud .site-meta.xml files — carry org-specific URLs and
+#     guest-user references that can never match across orgs
+#   * metadata the org rewrites on retrieve (auto-generated ids, ordering)
+#   * legacy packages still in the tree but no longer deployed
+#
+# The cost of a wrong entry here is silent: a real change stops being reviewed
+# and nobody notices, because the diff simply looks clean. Treat additions to
+# this file as a change to your review process, not a formatting tweak.
+
+product-a/main/default/sites/product-a-site.site-meta.xml
+product-b/main/default/sites/product-b-site.site-meta.xml

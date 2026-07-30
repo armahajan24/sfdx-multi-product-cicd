@@ -1,0 +1,58 @@
+# Production release.
+#
+# Structurally identical to QA and UAT. The difference is entirely in
+# configuration, not code:
+#
+#   * dev-tools/environments/prod.env sets TEST_LEVEL=RunSpecifiedTests
+#   * the GitHub Environments prod-product-a / prod-product-b carry required
+#     reviewers, so the job pauses for approval before its first step runs
+#   * a longer timeout, because the production test suite is the slow part
+#
+# There is deliberately no approval step in this file. Encoding gates in YAML
+# means a PR can change them; encoding them in GitHub Environments means only a
+# repository admin can. See docs/09-github-repository-bootstrap.md
+name: Release · Production
+
+on:
+  push:
+    branches:
+      - prod-product-a
+      - prod-product-b
+    paths:
+      - "core/**"
+      - "product-a/**"
+      - "product-b/**"
+      - "dev-tools/**"
+      - ".github/workflows/**"
+
+concurrency:
+  group: release-${{ github.ref_name }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  product-a:
+    if: github.ref_name == 'prod-product-a'
+    uses: ./.github/workflows/deploy.yml
+    with:
+      environment: prod
+      product: product-a
+      gh-environment: prod-product-a
+      timeout-minutes: 240
+    secrets:
+      SF_AUTH_URL: ${{ secrets.SF_AUTH_URL_PROD }}
+      NOTIFY_WEBHOOK_URL: ${{ secrets.NOTIFY_WEBHOOK_URL }}
+
+  product-b:
+    if: github.ref_name == 'prod-product-b'
+    uses: ./.github/workflows/deploy.yml
+    with:
+      environment: prod
+      product: product-b
+      gh-environment: prod-product-b
+      timeout-minutes: 240
+    secrets:
+      SF_AUTH_URL: ${{ secrets.SF_AUTH_URL_PROD }}
+      NOTIFY_WEBHOOK_URL: ${{ secrets.NOTIFY_WEBHOOK_URL }}

@@ -1,0 +1,48 @@
+# QA release. Merging into a qa-* branch IS the deploy — there is no button.
+name: Release · QA
+
+on:
+  push:
+    branches:
+      - qa-product-a
+      - qa-product-b
+    paths:
+      - "core/**"
+      - "product-a/**"
+      - "product-b/**"
+      - "dev-tools/**"
+      - ".github/workflows/**"
+
+# Keyed on the branch, not the PR: two merges in quick succession should not
+# deploy concurrently to the same org.
+concurrency:
+  group: release-${{ github.ref_name }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  product-a:
+    if: github.ref_name == 'qa-product-a'
+    uses: ./.github/workflows/deploy.yml
+    with:
+      environment: qa
+      product: product-a
+      gh-environment: qa-product-a
+      timeout-minutes: 60
+    secrets:
+      SF_AUTH_URL: ${{ secrets.SF_AUTH_URL_QA }}
+      NOTIFY_WEBHOOK_URL: ${{ secrets.NOTIFY_WEBHOOK_URL }}
+
+  product-b:
+    if: github.ref_name == 'qa-product-b'
+    uses: ./.github/workflows/deploy.yml
+    with:
+      environment: qa
+      product: product-b
+      gh-environment: qa-product-b
+      timeout-minutes: 60
+    secrets:
+      SF_AUTH_URL: ${{ secrets.SF_AUTH_URL_QA }}
+      NOTIFY_WEBHOOK_URL: ${{ secrets.NOTIFY_WEBHOOK_URL }}

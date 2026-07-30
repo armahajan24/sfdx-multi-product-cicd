@@ -1,0 +1,18 @@
+-- Seed extraction query: contacts, with the parent relationship preserved.
+--
+-- Selecting the parent (Account.Name here via the relationship traversal in the
+-- export plan) is what lets `sf data export tree --plan` emit "@reference"
+-- placeholders instead of hard org Ids. Without that, the import fails on the
+-- first lookup field.
+--
+-- Email addresses in the export are real. `export-seed-data` rewrites them to
+-- @example.com, but confirm that before you `git add` anything. See docs/11.
+SELECT FirstName,
+       LastName,
+       Email,
+       Phone,
+       Title,
+       Account.Name
+FROM Contact
+WHERE Account.Type = 'Customer'
+LIMIT 40

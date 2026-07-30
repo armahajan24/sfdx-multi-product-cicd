@@ -1,0 +1,28 @@
+%% Branch -> environment -> org. Two products promote independently.
+%% Merging IS the deploy: a push to a tier branch deploys to that tier's org.
+flowchart TB
+    FEAT["feature/*"]
+    DEV["development"]
+
+    FEAT -->|"PR: ephemeral org gate"| DEV
+
+    subgraph A ["Product A"]
+        QA_A["qa-product-a"] --> UAT_A["uat-product-a"] --> PROD_A["prod-product-a"]
+    end
+
+    subgraph B ["Product B"]
+        QA_B["qa-product-b"] --> UAT_B["uat-product-b"] --> PROD_B["prod-product-b"]
+    end
+
+    DEV --> QA_A
+    DEV --> QA_B
+
+    QA_A -.->|"push"| ORG_QA[("qa org")]
+    QA_B -.->|"push"| ORG_QA
+    UAT_A -.->|"push"| ORG_UAT[("uat org")]
+    UAT_B -.->|"push"| ORG_UAT
+    PROD_A -.->|"push"| ORG_PROD[("production")]
+    PROD_B -.->|"push"| ORG_PROD
+
+    UAT_A -->|"PR: diff + validate"| PROD_A
+    UAT_B -->|"PR: diff + validate"| PROD_B

@@ -1,0 +1,14 @@
+%% The PR gate. Note the two terminal states: the org is destroyed on success
+%% and deliberately KEPT ALIVE on failure, with a login URL printed for triage.
+flowchart TD
+    A["Create scratch org<br/>1-day lifetime"] --> B["Install managed packages<br/>via installedPackage metadata<br/><i>~2 min, not ~30</i>"]
+    B --> C["Deploy ALL packages<br/>core + product-a + product-b<br/>+ org-baseline + coverage-support<br/>--test-level NoTestRun"]
+    C --> D["Assign permission sets"]
+    D --> E["Run setup Apex<br/>in filename order, idempotent"]
+    E --> F["Import seed data"]
+    F --> G["sf apex run test<br/>--test-level RunLocalTests<br/>--code-coverage"]
+    G -->|"pass"| H["Delete org<br/>notify success"]
+    G -->|"fail"| I["KEEP org alive<br/>print login URL<br/>upload results<br/>fail the job"]
+
+    style I fill:#7f1d1d,stroke:#dc2626,color:#fff
+    style H fill:#14532d,stroke:#16a34a,color:#fff

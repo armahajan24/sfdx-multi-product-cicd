@@ -1,0 +1,47 @@
+%% The whole system: repository -> CI -> scripts -> orgs.
+%% Three layers with a hard boundary: workflows know GitHub, scripts know
+%% Salesforce, environment files know which is which.
+flowchart LR
+    subgraph SRC ["Repository"]
+        CORE["core/<br/><i>shared base</i>"]
+        PA["product-a/"]
+        PB["product-b/"]
+        BASE["org-baseline/<br/><i>scratch only</i>"]
+        OVL["dev-tools/metadata/&lt;env&gt;/<br/><i>config overlay</i>"]
+    end
+
+    subgraph CI ["GitHub Actions"]
+        GATE["PR gate<br/>ephemeral org"]
+        PRE["Preflight<br/>diff + validate"]
+        REL["Reusable<br/>deploy"]
+    end
+
+    subgraph SH ["dev-tools/ (bash)"]
+        ENV["environments/&lt;env&gt;.env"]
+        SCRIPTS["deploy · validate<br/>report-diff · ephemeral-org-test"]
+    end
+
+    subgraph ORGS ["Salesforce orgs"]
+        SCR[("scratch<br/><i>disposable</i>")]
+        QAO[("qa")]
+        UATO[("uat")]
+        PRODO[("production")]
+    end
+
+    CORE --> GATE
+    PA --> GATE
+    PB --> GATE
+    BASE --> GATE
+    OVL --> REL
+
+    GATE --> SCRIPTS
+    PRE --> SCRIPTS
+    REL --> SCRIPTS
+    ENV --> SCRIPTS
+
+    SCRIPTS --> SCR
+    SCRIPTS --> QAO
+    SCRIPTS --> UATO
+    SCRIPTS --> PRODO
+
+    PRE -.->|"reads live state"| PRODO
